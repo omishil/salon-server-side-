@@ -8,6 +8,18 @@ dotenv.config();
 const app = express();
 const port = Number(process.env.PORT) || 5000;
 
+const ACTIVE_STATUSES = ["Pending", "Confirmed"];
+const TIME_FORMAT = /^([01]\d|2[0-3]):[0-5]\d$/;
+
+function isValidDate(value) {
+  return /^\d{4}-\d{2}-\d{2}$/.test(value);
+}
+
+function timeToMinutes(time) {
+  const [hours, minutes] = time.split(":").map(Number);
+  return hours * 60 + minutes;
+}
+
 const client = new MongoClient(`mongodb://${process.env.MONGODB_USER}:${process.env.MONGODB_PASS}@ac-ch9spka-shard-00-00.7txgedk.mongodb.net:27017,ac-ch9spka-shard-00-01.7txgedk.mongodb.net:27017,ac-ch9spka-shard-00-02.7txgedk.mongodb.net:27017/?ssl=true&replicaSet=atlas-zkkuu9-shard-0&authSource=admin`);
 
 let salon;
