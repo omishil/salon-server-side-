@@ -1,7 +1,7 @@
 import cors from "cors";
 import dotenv from "dotenv";
 import express from "express";
-import { MongoClient } from "mongodb";
+import { MongoClient, ObjectId } from "mongodb";
 
 dotenv.config();
 
@@ -11,6 +11,7 @@ const port = Number(process.env.PORT) || 5000;
 const client = new MongoClient(`mongodb://${process.env.MONGODB_USER}:${process.env.MONGODB_PASS}@ac-ch9spka-shard-00-00.7txgedk.mongodb.net:27017,ac-ch9spka-shard-00-01.7txgedk.mongodb.net:27017,ac-ch9spka-shard-00-02.7txgedk.mongodb.net:27017/?ssl=true&replicaSet=atlas-zkkuu9-shard-0&authSource=admin`);
 
 let salon;
+let appointments;
 
 app.use(cors());
 app.use(express.json());
@@ -19,6 +20,14 @@ async function connectToMongoDB() {
   await client.connect();
   const database = client.db("salonbook");
   salon = database.collection("salon");
+  appointments = database.collection("appointments");
+
+  await appointments.createIndex({
+    serviceId: 1,
+    appointmentDate: 1,
+    appointmentStatus: 1,
+  });
+
   console.log("You successfully connected to MongoDB!");
 }
 
