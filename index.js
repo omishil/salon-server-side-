@@ -187,13 +187,19 @@ app.post("/appointments", async (req, res) => {
       });
     }
 
+    const bookedMinutes = timeToMinutes(endTime) - timeToMinutes(startTime);
+    const hourlyRate = service.price;
+    const calculatedPrice = Math.round((hourlyRate * bookedMinutes) / 60);
+
     const now = new Date();
 
     const appointment = {
       serviceId: serviceObjectId,
       serviceName: service.serviceName,
       category: service.category,
-      price: service.price,
+      price: calculatedPrice,
+      hourlyRate,
+      bookedMinutes,
       duration: service.duration,
       userId,
       userName: userName || "",
