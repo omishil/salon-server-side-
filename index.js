@@ -225,6 +225,35 @@ app.post("/appointments", async (req, res) => {
   }
 });
 
+app.get("/appointments", async (req, res) => {
+  try {
+    const { userId } = req.query;
+
+    if (!userId) {
+      return res.status(400).json({
+        success: false,
+        message: "userId is required",
+      });
+    }
+
+    const data = await appointments
+      .find({ userId })
+      .sort({ appointmentDate: -1, startTime: -1 })
+      .toArray();
+
+    res.json({
+      success: true,
+      count: data.length,
+      data,
+    });
+  } catch (error) {
+    res.status(500).json({
+      success: false,
+      message: error.message,
+    });
+  }
+});
+
 connectToMongoDB()
   .then(() => {
     app.listen(port, () => {
