@@ -59,6 +59,52 @@ app.get("/services", async (req, res) => {
   }
 });
 
+app.get("/appointments/availability", async (req, res) => {
+  try {
+    const { serviceId, date } = req.query;
+
+    if (
+      !serviceId ||
+      !date ||
+      !ObjectId.isValid(serviceId) ||
+      !isValidDate(date)
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: "Valid serviceId and date are required",
+      });
+    }
+
+    const booked = await appointments
+      .find(
+        {
+          serviceId: new ObjectId(serviceId),
+          appointmentDate: date,
+          appointmentStatus: { $in: ACTIVE_STATUSES },
+        },
+        {
+          projection: {
+            startTime: 1,
+            endTime: 1,
+            _id: 0,
+          },
+        },
+      )
+      .sort({ startTime: 1 })
+      .toArray();
+
+    res.json({
+      success: true,
+      booked,
+    });
+  } catch (error) {
+    res.status(500).json({
+      success: false,
+      message: error.message,
+    });
+  }
+});
+
 connectToMongoDB()
   .then(() => {
     app.listen(port, () => {
