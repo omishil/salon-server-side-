@@ -105,6 +105,126 @@ app.get("/appointments/availability", async (req, res) => {
   }
 });
 
+app.post("/appointments", async (req, res) => {
+  try {
+    const {
+      serviceId,
+      appointmentDate,
+      startTime,
+      endTime,
+      message,
+      userId,
+      userName,
+      userEmail,
+    } = req.body;
+
+    if (
+      !serviceId ||
+      !appointmentDate ||
+      !startTime ||
+      !endTime ||
+      !userId
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: "Missing required appointment fields",
+      });
+    }
+
+    if (!ObjectId.isValid(serviceId)) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid serviceId",
+      });
+    }
+
+    if (!isValidDate(appointmentDate)) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid appointment date",
+      });
+    }
+
+    if (!TIME_FORMAT.test(startTime) || !TIME_FORMAT.test(endTime)) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid time format",
+      });
+    }
+
+    if (timeToMinutes(endTime) <= timeToMinutes(startTime)) {
+      return res.status(400).json({
+        success: false,
+        message: "End time must be after start time",
+      });
+    }
+
+    const serviceObjectId = new ObjectId(serviceId);
+
+    const service = await salon.findOne({ _id: serviceObjectId });
+
+    if (!service) {
+      return res.status(404).json({
+        success: false,
+        message: "Service not found",
+      });
+    }
+
+    const overlappingAppointment = await appointments.findOne({
+      serviceId: serviceObjectId,
+      appointmentDate,
+      appointmentStatus: { $in: ACTIVE_STATUSES },
+      $and: [
+        { startTime: { $lt: endTime } },
+        { endTime: { $gt: startTime } },
+      ],
+    });
+
+    if (overlappingAppointment) {
+      return res.status(409).json({
+        success: false,
+        message: "This time overlaps an existing appointment",
+      });
+    }
+
+    const now = new Date();
+
+    const appointment = {
+      serviceId: serviceObjectId,
+      serviceName: service.serviceName,
+      category: service.category,
+      price: service.price,
+      duration: service.duration,
+      userId,
+      userName: userName || "",
+      userEmail: userEmail || "",
+      appointmentDate,
+      startTime,
+      endTime,
+      message: message || "",
+      appointmentStatus: "Pending",
+      paymentStatus: "Unpaid",
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    const result = await appointments.insertOne(appointment);
+
+    res.status(201).json({
+      success: true,
+      data: {
+        id: result.insertedId,
+        ...appointment,
+      },
+    });
+  } catch (error) {
+    res.status(500).json({
+      success: false,
+      message: error.message,
+    });
+  }
+});
+
 connectToMongoDB()
   .then(() => {
     app.listen(port, () => {
