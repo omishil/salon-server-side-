@@ -260,6 +260,61 @@ app.get("/appointments", async (req, res) => {
   }
 });
 
+app.patch("/appointments/:id/cancel", async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { userId } = req.body ?? {};
+
+    if (!ObjectId.isValid(id) || !userId) {
+      return res.status(400).json({
+        success: false,
+        message: "Valid appointment id and userId are required",
+      });
+    }
+
+    const objectId = new ObjectId(id);
+    const appointment = await appointments.findOne({ _id: objectId });
+
+    if (!appointment) {
+      return res.status(404).json({
+        success: false,
+        message: "Appointment not found",
+      });
+    }
+
+    if (appointment.userId !== userId) {
+      return res.status(403).json({
+        success: false,
+        message: "You cannot cancel this appointment",
+      });
+    }
+
+    if (appointment.appointmentStatus !== "Cancelled") {
+      await appointments.updateOne(
+        { _id: objectId },
+        {
+          $set: {
+            appointmentStatus: "Cancelled",
+            updatedAt: new Date(),
+          },
+        },
+      );
+    }
+
+    const updated = await appointments.findOne({ _id: objectId });
+
+    res.json({
+      success: true,
+      data: updated,
+    });
+  } catch (error) {
+    res.status(500).json({
+      success: false,
+      message: error.message,
+    });
+  }
+});
+
 connectToMongoDB()
   .then(() => {
     app.listen(port, () => {
