@@ -10,6 +10,16 @@ const port = Number(process.env.PORT) || 5000;
 
 const ACTIVE_STATUSES = ["Pending", "Confirmed"];
 const TIME_FORMAT = /^([01]\d|2[0-3]):[0-5]\d$/;
+const SERVICE_CATEGORIES = [
+  "Haircut & Styling",
+  "Hair Coloring",
+  "Hair Treatment",
+  "Facial & Skincare",
+  "Makeup",
+  "Manicure & Pedicure",
+  "Spa & Massage",
+];
+const SERVICE_STATUSES = ["Active", "Inactive"];
 
 function isValidDate(value) {
   return /^\d{4}-\d{2}-\d{2}$/.test(value);
@@ -18,6 +28,15 @@ function isValidDate(value) {
 function timeToMinutes(time) {
   const [hours, minutes] = time.split(":").map(Number);
   return hours * 60 + minutes;
+}
+
+function isValidHttpUrl(value) {
+  try {
+    const url = new URL(value);
+    return url.protocol === "http:" || url.protocol === "https:";
+  } catch {
+    return false;
+  }
 }
 
 const client = new MongoClient(`mongodb://${process.env.MONGODB_USER}:${process.env.MONGODB_PASS}@ac-ch9spka-shard-00-00.7txgedk.mongodb.net:27017,ac-ch9spka-shard-00-01.7txgedk.mongodb.net:27017,ac-ch9spka-shard-00-02.7txgedk.mongodb.net:27017/?ssl=true&replicaSet=atlas-zkkuu9-shard-0&authSource=admin`);
@@ -54,6 +73,66 @@ app.get("/services", async (req, res) => {
   try {
     const data = await salon.find({}).toArray();
     res.json({ success: true, count: data.length, data });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+app.post("/services", async (req, res) => {
+  try {
+    const body = req.body ?? {};
+    const serviceName =
+      typeof body.serviceName === "string" ? body.serviceName.trim() : "";
+    const category = typeof body.category === "string" ? body.category.trim() : "";
+    const description =
+      typeof body.description === "string" ? body.description.trim() : "";
+    const image = typeof body.image === "string" ? body.image.trim() : "";
+    const status =
+      body.status === undefined || body.status === "" ? "Active" : body.status;
+    const price = Number(body.price);
+    const duration = Number(body.duration);
+
+    const errors = [];
+    if (!serviceName) errors.push("serviceName is required");
+    if (!SERVICE_CATEGORIES.includes(category))
+      errors.push("serviceCategory must be a supported category");
+    if (!description) errors.push("description is required");
+    if (!body.price || !Number.isFinite(price) || price <= 0)
+      errors.push("price must be greater than 0");
+    if (
+      !body.duration ||
+      !Number.isFinite(duration) ||
+      duration <= 0 ||
+      !Number.isInteger(duration)
+    )
+      errors.push("duration must be a whole number of minutes greater than 0");
+    if (!isValidHttpUrl(image)) errors.push("image must be a valid http(s) URL");
+    if (!SERVICE_STATUSES.includes(status))
+      errors.push("status must be Active or Inactive");
+
+    if (errors.length > 0) {
+      return res.status(400).json({
+        success: false,
+        message: `${errors.join(". ")}.`,
+      });
+    }
+
+    const service = {
+      serviceName,
+      category,
+      description,
+      price,
+      duration,
+      image,
+      status,
+      createdAt: new Date().toISOString(),
+    };
+
+    const result = await salon.insertOne(service);
+    res.status(201).json({
+      success: true,
+      data: { _id: result.insertedId, ...service },
+    });
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });
   }
