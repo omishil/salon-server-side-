@@ -138,6 +138,36 @@ app.post("/services", async (req, res) => {
   }
 });
 
+app.delete("/services/:id", async (req, res) => {
+  try {
+    const { id } = req.params;
+
+    if (!ObjectId.isValid(id)) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid serviceId",
+      });
+    }
+
+    const deleted = await salon.findOneAndDelete({ _id: new ObjectId(id) });
+
+    if (!deleted) {
+      return res.status(404).json({
+        success: false,
+        message: "Service not found",
+      });
+    }
+
+    res.json({
+      success: true,
+      message: "Service deleted",
+      data: { _id: deleted._id },
+    });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+});
+
 app.get("/appointments/availability", async (req, res) => {
   try {
     const { serviceId, date } = req.query;
