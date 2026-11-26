@@ -39,6 +39,10 @@ function isValidHttpUrl(value) {
   }
 }
 
+function escapeRegex(value) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
 const client = new MongoClient(`mongodb://${process.env.MONGODB_USER}:${process.env.MONGODB_PASS}@ac-ch9spka-shard-00-00.7txgedk.mongodb.net:27017,ac-ch9spka-shard-00-01.7txgedk.mongodb.net:27017,ac-ch9spka-shard-00-02.7txgedk.mongodb.net:27017/?ssl=true&replicaSet=atlas-zkkuu9-shard-0&authSource=admin`);
 
 let salon;
@@ -71,7 +75,17 @@ app.get("/", (req, res) => {
 
 app.get("/services", async (req, res) => {
   try {
-    const data = await salon.find({}).toArray();
+    const filter = {};
+    const { status } = req.query;
+
+    if (typeof status === "string" && status) {
+      filter.status = {
+        $regex: `^${escapeRegex(status)}$`,
+        $options: "i",
+      };
+    }
+
+    const data = await salon.find(filter).toArray();
     res.json({ success: true, count: data.length, data });
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });
@@ -162,6 +176,48 @@ app.delete("/services/:id", async (req, res) => {
       success: true,
       message: "Service deleted",
       data: { _id: deleted._id },
+    });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+app.patch("/services/:id/status", async (req, res) => {
+  try {
+    const { id } = req.params;
+    const status = typeof req.body?.status === "string" ? req.body.status : "";
+
+    if (!ObjectId.isValid(id)) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid serviceId",
+      });
+    }
+
+    if (!SERVICE_STATUSES.includes(status)) {
+      return res.status(400).json({
+        success: false,
+        message: "status must be Active or Inactive",
+      });
+    }
+
+    const updated = await salon.findOneAndUpdate(
+      { _id: new ObjectId(id) },
+      { $set: { status } },
+      { returnDocument: "after" },
+    );
+
+    if (!updated) {
+      return res.status(404).json({
+        success: false,
+        message: "Service not found",
+      });
+    }
+
+    res.json({
+      success: true,
+      message: `Service marked ${status}`,
+      data: updated,
     });
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });
