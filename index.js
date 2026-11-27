@@ -425,6 +425,142 @@ app.get("/appointments", async (req, res) => {
   }
 });
 
+app.get("/appointments/all", async (req, res) => {
+  try {
+    const data = await appointments.find({}).sort({ createdAt: -1 }).toArray();
+
+    res.json({
+      success: true,
+      count: data.length,
+      data,
+    });
+  } catch (error) {
+    res.status(500).json({
+      success: false,
+      message: error.message,
+    });
+  }
+});
+
+app.patch("/appointments/:id/confirm", async (req, res) => {
+  try {
+    const { id } = req.params;
+
+    if (!ObjectId.isValid(id)) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid appointment id",
+      });
+    }
+
+    const objectId = new ObjectId(id);
+    const appointment = await appointments.findOne({ _id: objectId });
+
+    if (!appointment) {
+      return res.status(404).json({
+        success: false,
+        message: "Appointment not found",
+      });
+    }
+
+    if (appointment.appointmentStatus !== "Pending") {
+      return res.status(409).json({
+        success: false,
+        message: "Only pending appointments can be confirmed",
+      });
+    }
+
+    const updated = await appointments.findOneAndUpdate(
+      { _id: objectId, appointmentStatus: "Pending" },
+      {
+        $set: {
+          appointmentStatus: "Confirmed",
+          paymentStatus: "Unpaid",
+          updatedAt: new Date(),
+        },
+      },
+      { returnDocument: "after" },
+    );
+
+    if (!updated) {
+      return res.status(409).json({
+        success: false,
+        message: "Only pending appointments can be confirmed",
+      });
+    }
+
+    res.json({
+      success: true,
+      message: "Appointment confirmed",
+      data: updated,
+    });
+  } catch (error) {
+    res.status(500).json({
+      success: false,
+      message: error.message,
+    });
+  }
+});
+
+app.patch("/appointments/:id/admin-cancel", async (req, res) => {
+  try {
+    const { id } = req.params;
+
+    if (!ObjectId.isValid(id)) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid appointment id",
+      });
+    }
+
+    const objectId = new ObjectId(id);
+    const appointment = await appointments.findOne({ _id: objectId });
+
+    if (!appointment) {
+      return res.status(404).json({
+        success: false,
+        message: "Appointment not found",
+      });
+    }
+
+    if (!ACTIVE_STATUSES.includes(appointment.appointmentStatus)) {
+      return res.status(409).json({
+        success: false,
+        message: "Only pending or confirmed appointments can be cancelled",
+      });
+    }
+
+    const updated = await appointments.findOneAndUpdate(
+      { _id: objectId, appointmentStatus: { $in: ACTIVE_STATUSES } },
+      {
+        $set: {
+          appointmentStatus: "Cancelled",
+          updatedAt: new Date(),
+        },
+      },
+      { returnDocument: "after" },
+    );
+
+    if (!updated) {
+      return res.status(409).json({
+        success: false,
+        message: "Only pending or confirmed appointments can be cancelled",
+      });
+    }
+
+    res.json({
+      success: true,
+      message: "Appointment cancelled",
+      data: updated,
+    });
+  } catch (error) {
+    res.status(500).json({
+      success: false,
+      message: error.message,
+    });
+  }
+});
+
 app.patch("/appointments/:id/cancel", async (req, res) => {
   try {
     const { id } = req.params;
