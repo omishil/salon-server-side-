@@ -11,7 +11,17 @@ const port = Number(process.env.PORT) || 5000;
 const stripe = new Stripe(process.env.STRIPE_SECRET_KEY);
 
 const ACTIVE_STATUSES = ["Pending", "Confirmed"];
-const TIME_FORMAT = /^([01]\d|2[0-3]):[0-5]\d$/;
+const TIME_SLOTS = [
+  "09:00",
+  "10:00",
+  "11:00",
+  "12:00",
+  "13:00",
+  "14:00",
+  "15:00",
+  "16:00",
+  "17:00",
+];
 const SERVICE_CATEGORIES = [
   "Haircut & Styling",
   "Hair Coloring",
@@ -30,6 +40,12 @@ function isValidDate(value) {
 function timeToMinutes(time) {
   const [hours, minutes] = time.split(":").map(Number);
   return hours * 60 + minutes;
+}
+
+function minutesToTime(minutes) {
+  const hours = Math.floor(minutes / 60);
+  const remainder = minutes % 60;
+  return `${String(hours).padStart(2, "0")}:${String(remainder).padStart(2, "0")}`;
 }
 
 function isValidHttpUrl(value) {
@@ -153,6 +169,7 @@ function requireRole(...allowedRoles) {
 }
 
 const requireAdmin = requireRole("admin");
+const requireCustomer = requireRole("customer");
 
 app.get("/services", mylogger, async (req, res) => {
   try {
@@ -351,16 +368,15 @@ app.get("/appointments/availability", async (req, res) => {
   }
 });
 
-app.post("/appointments", verifytoken, async (req, res) => {
+app.post("/appointments", verifytoken, requireCustomer, async (req, res) => {
   try {
-    const { serviceId, appointmentDate, startTime, endTime, message } =
-      req.body ?? {};
+    const { serviceId, appointmentDate, startTime, message } = req.body ?? {};
 
     const userId = req.user.id;
     const userName = req.user.name;
     const userEmail = req.user.email;
 
-    if (!serviceId || !appointmentDate || !startTime || !endTime) {
+    if (!serviceId || !appointmentDate || !startTime) {
       return res.status(400).json({
         success: false,
         message: "Missing required appointment fields",
@@ -381,17 +397,10 @@ app.post("/appointments", verifytoken, async (req, res) => {
       });
     }
 
-    if (!TIME_FORMAT.test(startTime) || !TIME_FORMAT.test(endTime)) {
+    if (!TIME_SLOTS.includes(startTime)) {
       return res.status(400).json({
         success: false,
-        message: "Invalid time format",
-      });
-    }
-
-    if (timeToMinutes(endTime) <= timeToMinutes(startTime)) {
-      return res.status(400).json({
-        success: false,
-        message: "End time must be after start time",
+        message: "Choose a valid time slot",
       });
     }
 
@@ -405,6 +414,26 @@ app.post("/appointments", verifytoken, async (req, res) => {
         message: "Service not found",
       });
     }
+
+    if (service.status !== "Active") {
+      return res.status(409).json({
+        success: false,
+        message: "This service is not available for booking",
+      });
+    }
+
+    const serviceDuration = Number(service.duration);
+
+    if (!Number.isFinite(serviceDuration) || serviceDuration <= 0) {
+      return res.status(400).json({
+        success: false,
+        message: "This service has an invalid duration",
+      });
+    }
+
+    const endTime = minutesToTime(
+      timeToMinutes(startTime) + serviceDuration,
+    );
 
     const overlappingAppointment = await appointments.findOne({
       serviceId: serviceObjectId,
@@ -423,7 +452,7 @@ app.post("/appointments", verifytoken, async (req, res) => {
       });
     }
 
-    const bookedMinutes = timeToMinutes(endTime) - timeToMinutes(startTime);
+    const bookedMinutes = serviceDuration;
     const hourlyRate = service.price;
     const calculatedPrice = Math.round((hourlyRate * bookedMinutes) / 60);
 
@@ -666,6 +695,13 @@ app.patch("/appointments/:id/cancel", verifytoken, async (req, res) => {
       });
     }
 
+    if (!isAdmin && appointment.appointmentStatus !== "Pending") {
+      return res.status(409).json({
+        success: false,
+        message: "Only pending appointments can be cancelled",
+      });
+    }
+
     if (appointment.appointmentStatus !== "Cancelled") {
       await appointments.updateOne(
         { _id: objectId },
@@ -715,6 +751,7 @@ app.post("/payments", verifytoken, async (req, res) => {
         {
           _id: new ObjectId(appointmentId),
           userId: ownerUserId,
+          appointmentStatus: "Confirmed",
           paymentStatus: { $ne: "Paid" },
         },
         {
@@ -814,6 +851,20 @@ app.post("/payments", verifytoken, async (req, res) => {
         return res.status(403).json({
           success: false,
           message: "This appointment does not belong to this user",
+        });
+      }
+
+      if (appointment.appointmentStatus !== "Confirmed") {
+        return res.status(409).json({
+          success: false,
+          message: "Only confirmed appointments can be paid",
+        });
+      }
+
+      if (appointment.paymentStatus === "Paid") {
+        return res.status(409).json({
+          success: false,
+          message: "This appointment has already been paid",
         });
       }
     }
