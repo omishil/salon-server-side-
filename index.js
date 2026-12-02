@@ -50,6 +50,8 @@ const client = new MongoClient(`mongodb://${process.env.MONGODB_USER}:${process.
 let salon;
 let appointments;
 let transactions;
+let sessions;
+let users;
 
 app.use(cors());
 app.use(express.json());
@@ -60,6 +62,8 @@ async function connectToMongoDB() {
   salon = database.collection("salon");
   appointments = database.collection("appointments");
   transactions = database.collection("transactions");
+  sessions = database.collection("session");
+  users = database.collection("user");
 
   await appointments.createIndex({
     serviceId: 1,
@@ -79,7 +83,78 @@ app.get("/", (req, res) => {
   });
 });
 
-app.get("/services", async (req, res) => {
+function mylogger(req, res, next) {
+  console.log(req.url);
+  next();
+}
+
+async function verifytoken(req, res, next) {
+  try {
+    const token = req.headers.authorization?.split(" ")[1];
+
+    if (!token) {
+      return res.status(401).json({ success: false, message: "Unauthorized" });
+    }
+
+    const session = await sessions.findOne({ token });
+
+    if (!session || new Date(session.expiresAt) <= new Date()) {
+      return res.status(401).json({ success: false, message: "Unauthorized" });
+    }
+
+    if (!ObjectId.isValid(session.userId)) {
+      return res.status(401).json({ success: false, message: "Unauthorized" });
+    }
+
+    const user = await users.findOne({ _id: new ObjectId(session.userId) });
+
+    if (!user) {
+      return res.status(401).json({ success: false, message: "Unauthorized" });
+    }
+
+    const banActive =
+      Boolean(user.banned) &&
+      (!user.banExpires || new Date(user.banExpires) > new Date());
+
+    if (banActive) {
+      return res.status(403).json({
+        success: false,
+        message: "Your account has been blocked.",
+      });
+    }
+
+    req.session = session;
+    req.user = {
+      id: session.userId.toString(),
+      name: user.name ?? "",
+      email: user.email ?? "",
+      role: user.role ?? "customer",
+    };
+
+    next();
+  } catch {
+    return res.status(500).json({
+      success: false,
+      message: "Authentication failed",
+    });
+  }
+}
+
+function requireRole(...allowedRoles) {
+  return (req, res, next) => {
+    const role = req.user?.role ?? "customer";
+
+    if (!allowedRoles.includes(role)) {
+      return res.status(403).json({ success: false, message: "Forbidden" });
+    }
+
+    next();
+  };
+}
+
+const requireAdmin = requireRole("admin");
+
+app.get("/services", mylogger, async (req, res) => {
   try {
     const filter = {};
     const { status } = req.query;
@@ -98,7 +173,7 @@ app.get("/services", async (req, res) => {
   }
 });
 
-app.post("/services", async (req, res) => {
+app.post("/services", verifytoken, requireAdmin, async (req, res) => {
   try {
     const body = req.body ?? {};
     const serviceName =
@@ -158,7 +233,7 @@ app.post("/services", async (req, res) => {
   }
 });
 
-app.delete("/services/:id", async (req, res) => {
+app.delete("/services/:id", verifytoken, requireAdmin, async (req, res) => {
   try {
     const { id } = req.params;
 
@@ -188,7 +263,7 @@ app.delete("/services/:id", async (req, res) => {
   }
 });
 
-app.patch("/services/:id/status", async (req, res) => {
+app.patch("/services/:id/status", verifytoken, requireAdmin, async (req, res) => {
   try {
     const { id } = req.params;
     const status = typeof req.body?.status === "string" ? req.body.status : "";
@@ -276,26 +351,16 @@ app.get("/appointments/availability", async (req, res) => {
   }
 });
 
-app.post("/appointments", async (req, res) => {
+app.post("/appointments", verifytoken, async (req, res) => {
   try {
-    const {
-      serviceId,
-      appointmentDate,
-      startTime,
-      endTime,
-      message,
-      userId,
-      userName,
-      userEmail,
-    } = req.body;
+    const { serviceId, appointmentDate, startTime, endTime, message } =
+      req.body ?? {};
 
-    if (
-      !serviceId ||
-      !appointmentDate ||
-      !startTime ||
-      !endTime ||
-      !userId
-    ) {
+    const userId = req.user.id;
+    const userName = req.user.name;
+    const userEmail = req.user.email;
+
+    if (!serviceId || !appointmentDate || !startTime || !endTime) {
       return res.status(400).json({
         success: false,
         message: "Missing required appointment fields",
@@ -402,19 +467,16 @@ app.post("/appointments", async (req, res) => {
   }
 });
 
-app.get("/appointments", async (req, res) => {
+app.get("/appointments", verifytoken, async (req, res) => {
   try {
-    const { userId } = req.query;
-
-    if (!userId) {
-      return res.status(400).json({
-        success: false,
-        message: "userId is required",
-      });
-    }
+    const isAdmin = req.user.role === "admin";
+    const queryUserId =
+      typeof req.query.userId === "string" ? req.query.userId : "";
+    const userId = isAdmin ? queryUserId : req.user.id;
+    const filter = userId ? { userId } : {};
 
     const data = await appointments
-      .find({ userId })
+      .find(filter)
       .sort({ appointmentDate: -1, startTime: -1 })
       .toArray();
 
@@ -431,7 +493,7 @@ app.get("/appointments", async (req, res) => {
   }
 });
 
-app.get("/appointments/all", async (req, res) => {
+app.get("/appointments/all", verifytoken, requireAdmin, async (req, res) => {
   try {
     const data = await appointments.find({}).sort({ createdAt: -1 }).toArray();
 
@@ -448,7 +510,7 @@ app.get("/appointments/all", async (req, res) => {
   }
 });
 
-app.patch("/appointments/:id/confirm", async (req, res) => {
+app.patch("/appointments/:id/confirm", verifytoken, requireAdmin, async (req, res) => {
   try {
     const { id } = req.params;
 
@@ -508,7 +570,7 @@ app.patch("/appointments/:id/confirm", async (req, res) => {
   }
 });
 
-app.patch("/appointments/:id/admin-cancel", async (req, res) => {
+app.patch("/appointments/:id/admin-cancel", verifytoken, requireAdmin, async (req, res) => {
   try {
     const { id } = req.params;
 
@@ -574,15 +636,16 @@ app.patch("/appointments/:id/admin-cancel", async (req, res) => {
   }
 });
 
-app.patch("/appointments/:id/cancel", async (req, res) => {
+app.patch("/appointments/:id/cancel", verifytoken, async (req, res) => {
   try {
     const { id } = req.params;
-    const { userId } = req.body ?? {};
+    const userId = req.user.id;
+    const isAdmin = req.user.role === "admin";
 
-    if (!ObjectId.isValid(id) || !userId) {
+    if (!ObjectId.isValid(id)) {
       return res.status(400).json({
         success: false,
-        message: "Valid appointment id and userId are required",
+        message: "A valid appointment id is required",
       });
     }
 
@@ -596,7 +659,7 @@ app.patch("/appointments/:id/cancel", async (req, res) => {
       });
     }
 
-    if (appointment.userId !== userId) {
+    if (!isAdmin && appointment.userId !== userId) {
       return res.status(403).json({
         success: false,
         message: "You cannot cancel this appointment",
@@ -629,12 +692,12 @@ app.patch("/appointments/:id/cancel", async (req, res) => {
   }
 });
 
-app.post("/payments", async (req, res) => {
+app.post("/payments", verifytoken, async (req, res) => {
   try {
     const body = req.body ?? {};
     const sessionId =
       typeof body.sessionId === "string" ? body.sessionId.trim() : "";
-    const userId = typeof body.userId === "string" ? body.userId.trim() : "";
+    const userId = req.user.id;
 
     if (!sessionId) {
       return res.status(400).json({
