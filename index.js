@@ -69,6 +69,131 @@ let transactions;
 let sessions;
 let users;
 
+async function stripeWebhookHandler(req, res) {
+  const signature = req.headers["stripe-signature"];
+
+  if (!process.env.STRIPE_WEBHOOK_SECRET) {
+    console.error("STRIPE_WEBHOOK_SECRET is not configured");
+    return res.status(500).send("Webhook secret is not configured");
+  }
+
+  let event;
+
+  try {
+    event = stripe.webhooks.constructEvent(
+      req.body,
+      signature,
+      process.env.STRIPE_WEBHOOK_SECRET,
+    );
+  } catch (error) {
+    console.error("Webhook signature error:", error.message);
+    return res.status(400).send("Invalid webhook signature");
+  }
+
+  try {
+    if (
+      event.type === "checkout.session.completed" ||
+      event.type === "checkout.session.async_payment_succeeded"
+    ) {
+      const session = event.data.object;
+
+      if (
+        session.payment_status === "paid" ||
+        session.payment_status === "no_payment_required"
+      ) {
+        const metadata = session.metadata ?? {};
+        const appointmentId = metadata.appointmentId || "";
+        const paymentUserId = metadata.userId || "";
+        const now = new Date();
+        const paymentIntent = session.payment_intent;
+
+        await transactions.updateOne(
+          { sessionId: session.id },
+          {
+            $set: {
+              paymentIntentId:
+                typeof paymentIntent === "string"
+                  ? paymentIntent
+                  : paymentIntent?.id ?? null,
+              appointmentId:
+                appointmentId && ObjectId.isValid(appointmentId)
+                  ? new ObjectId(appointmentId)
+                  : null,
+              userId: paymentUserId,
+              userName:
+                metadata.userName || session.customer_details?.name || "",
+              userEmail:
+                metadata.userEmail || session.customer_details?.email || "",
+              userPhone:
+                metadata.userPhone || session.customer_details?.phone || "",
+              userRole: metadata.userRole || "customer",
+              customerName: session.customer_details?.name || "",
+              customerEmail: session.customer_details?.email || "",
+              amountTotal: session.amount_total,
+              currency: session.currency,
+              status: session.status,
+              paymentStatus: session.payment_status,
+              updatedAt: now,
+            },
+            $setOnInsert: {
+              sessionId: session.id,
+              createdAt: now,
+            },
+          },
+          { upsert: true },
+        );
+
+        if (
+          appointmentId &&
+          ObjectId.isValid(appointmentId) &&
+          paymentUserId
+        ) {
+          await appointments.updateOne(
+            {
+              _id: new ObjectId(appointmentId),
+              userId: paymentUserId,
+              appointmentStatus: "Confirmed",
+              paymentStatus: { $ne: "Paid" },
+            },
+            {
+              $set: {
+                paymentStatus: "Paid",
+                updatedAt: now,
+              },
+            },
+          );
+        }
+      }
+    }
+
+    if (event.type === "checkout.session.async_payment_failed") {
+      const session = event.data.object;
+
+      await transactions.updateOne(
+        { sessionId: session.id, paymentStatus: { $ne: "paid" } },
+        {
+          $set: {
+            status: session.status,
+            paymentStatus: session.payment_status,
+            updatedAt: new Date(),
+          },
+        },
+      );
+    }
+
+    return res.status(200).json({ received: true });
+  } catch (error) {
+    console.error("Webhook processing error:", error);
+    return res.status(500).json({ message: "Webhook processing failed" });
+  }
+}
+
+app.post(
+  "/stripe/webhook",
+  express.raw({ type: "application/json" }),
+  stripeWebhookHandler,
+);
+
 app.use(cors());
 app.use(express.json());
 
@@ -415,7 +540,7 @@ app.post("/appointments", verifytoken, requireCustomer, async (req, res) => {
       });
     }
 
-    if (service.status !== "Active") {
+    if (String(service.status).toLowerCase() !== "active") {
       return res.status(409).json({
         success: false,
         message: "This service is not available for booking",
