@@ -61,6 +61,42 @@ function escapeRegex(value) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
+function parseServicePayload(body = {}) {
+  const serviceName =
+    typeof body.serviceName === "string" ? body.serviceName.trim() : "";
+  const category = typeof body.category === "string" ? body.category.trim() : "";
+  const description =
+    typeof body.description === "string" ? body.description.trim() : "";
+  const image = typeof body.image === "string" ? body.image.trim() : "";
+  const status =
+    body.status === undefined || body.status === "" ? "Active" : body.status;
+  const price = Number(body.price);
+  const duration = Number(body.duration);
+
+  const errors = [];
+  if (!serviceName) errors.push("serviceName is required");
+  if (!SERVICE_CATEGORIES.includes(category))
+    errors.push("serviceCategory must be a supported category");
+  if (!description) errors.push("description is required");
+  if (!body.price || !Number.isFinite(price) || price <= 0)
+    errors.push("price must be greater than 0");
+  if (
+    !body.duration ||
+    !Number.isFinite(duration) ||
+    duration <= 0 ||
+    !Number.isInteger(duration)
+  )
+    errors.push("duration must be a whole number of minutes greater than 0");
+  if (!isValidHttpUrl(image)) errors.push("image must be a valid http(s) URL");
+  if (!SERVICE_STATUSES.includes(status))
+    errors.push("status must be Active or Inactive");
+
+  return {
+    errors,
+    value: { serviceName, category, description, price, duration, image, status },
+  };
+}
+
 const client = new MongoClient(`mongodb://${process.env.MONGODB_USER}:${process.env.MONGODB_PASS}@ac-ch9spka-shard-00-00.7txgedk.mongodb.net:27017,ac-ch9spka-shard-00-01.7txgedk.mongodb.net:27017,ac-ch9spka-shard-00-02.7txgedk.mongodb.net:27017/?ssl=true&replicaSet=atlas-zkkuu9-shard-0&authSource=admin`);
 
 let salon;
@@ -175,6 +211,25 @@ async function stripeWebhookHandler(req, res) {
           $set: {
             status: session.status,
             paymentStatus: session.payment_status,
+            updatedAt: new Date(),
+          },
+        },
+      );
+    }
+
+    if (event.type === "checkout.session.expired") {
+      const session = event.data.object;
+
+      // Record an abandoned checkout. Never downgrade a session that has
+      // already been paid, and never touch the appointment: it stays
+      // Confirmed/Unpaid so the customer can start a new checkout.
+      await transactions.updateOne(
+        { sessionId: session.id, paymentStatus: { $ne: "paid" } },
+        {
+          $set: {
+            status: session.status,
+            paymentStatus: session.payment_status,
+            expiredAt: new Date(),
             updatedAt: new Date(),
           },
         },
@@ -343,35 +398,7 @@ app.get("/services", mylogger, async (req, res) => {
 
 app.post("/services", verifytoken, requireAdmin, async (req, res) => {
   try {
-    const body = req.body ?? {};
-    const serviceName =
-      typeof body.serviceName === "string" ? body.serviceName.trim() : "";
-    const category = typeof body.category === "string" ? body.category.trim() : "";
-    const description =
-      typeof body.description === "string" ? body.description.trim() : "";
-    const image = typeof body.image === "string" ? body.image.trim() : "";
-    const status =
-      body.status === undefined || body.status === "" ? "Active" : body.status;
-    const price = Number(body.price);
-    const duration = Number(body.duration);
-
-    const errors = [];
-    if (!serviceName) errors.push("serviceName is required");
-    if (!SERVICE_CATEGORIES.includes(category))
-      errors.push("serviceCategory must be a supported category");
-    if (!description) errors.push("description is required");
-    if (!body.price || !Number.isFinite(price) || price <= 0)
-      errors.push("price must be greater than 0");
-    if (
-      !body.duration ||
-      !Number.isFinite(duration) ||
-      duration <= 0 ||
-      !Number.isInteger(duration)
-    )
-      errors.push("duration must be a whole number of minutes greater than 0");
-    if (!isValidHttpUrl(image)) errors.push("image must be a valid http(s) URL");
-    if (!SERVICE_STATUSES.includes(status))
-      errors.push("status must be Active or Inactive");
+    const { errors, value } = parseServicePayload(req.body);
 
     if (errors.length > 0) {
       return res.status(400).json({
@@ -381,13 +408,7 @@ app.post("/services", verifytoken, requireAdmin, async (req, res) => {
     }
 
     const service = {
-      serviceName,
-      category,
-      description,
-      price,
-      duration,
-      image,
-      status,
+      ...value,
       createdAt: new Date().toISOString(),
     };
 
@@ -395,6 +416,49 @@ app.post("/services", verifytoken, requireAdmin, async (req, res) => {
     res.status(201).json({
       success: true,
       data: { _id: result.insertedId, ...service },
+    });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+app.patch("/services/:id", verifytoken, requireAdmin, async (req, res) => {
+  try {
+    const { id } = req.params;
+
+    if (!ObjectId.isValid(id)) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid serviceId",
+      });
+    }
+
+    const { errors, value } = parseServicePayload(req.body);
+
+    if (errors.length > 0) {
+      return res.status(400).json({
+        success: false,
+        message: `${errors.join(". ")}.`,
+      });
+    }
+
+    const updated = await salon.findOneAndUpdate(
+      { _id: new ObjectId(id) },
+      { $set: { ...value, updatedAt: new Date() } },
+      { returnDocument: "after" },
+    );
+
+    if (!updated) {
+      return res.status(404).json({
+        success: false,
+        message: "Service not found",
+      });
+    }
+
+    res.json({
+      success: true,
+      message: "Service updated",
+      data: updated,
     });
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });
@@ -771,13 +835,6 @@ app.patch("/appointments/:id/admin-cancel", verifytoken, requireAdmin, async (re
       });
     }
 
-    if (appointment.paymentStatus === "Paid") {
-      return res.status(409).json({
-        success: false,
-        message: "Paid appointments cannot be cancelled",
-      });
-    }
-
     if (!ACTIVE_STATUSES.includes(appointment.appointmentStatus)) {
       return res.status(409).json({
         success: false,
@@ -880,6 +937,10 @@ app.patch("/appointments/:id/cancel", verifytoken, async (req, res) => {
 });
 
 app.post("/payments", verifytoken, async (req, res) => {
+  // Read-only status check. The Stripe webhook is the single writer of payment
+  // state, so this endpoint never marks an appointment as paid and never
+  // creates a transaction. It only verifies the session and reports the status
+  // recorded by the webhook.
   try {
     const body = req.body ?? {};
     const sessionId =
@@ -893,82 +954,12 @@ app.post("/payments", verifytoken, async (req, res) => {
       });
     }
 
-    const markAppointmentPaid = async (appointmentId, ownerUserId) => {
-      if (!appointmentId || !ownerUserId || !ObjectId.isValid(appointmentId)) {
-        return;
-      }
-
-      await appointments.updateOne(
-        {
-          _id: new ObjectId(appointmentId),
-          userId: ownerUserId,
-          appointmentStatus: "Confirmed",
-          paymentStatus: { $ne: "Paid" },
-        },
-        {
-          $set: {
-            paymentStatus: "Paid",
-            updatedAt: new Date(),
-          },
-        },
-      );
-    };
-
-    const existing = await transactions.findOne({ sessionId });
-
-    if (existing) {
-      if (userId && existing.userId && existing.userId !== userId) {
-        return res.status(403).json({
-          success: false,
-          message: "This payment does not belong to this user",
-        });
-      }
-
-      if (existing.appointmentId) {
-        await markAppointmentPaid(
-          existing.appointmentId.toString(),
-          existing.userId,
-        );
-      }
-
-      return res.json({
-        success: true,
-        duplicate: true,
-        data: existing,
-      });
-    }
-
     const checkoutSession = await stripe.checkout.sessions.retrieve(sessionId, {
       expand: ["payment_intent"],
     });
 
-    if (checkoutSession.status !== "complete") {
-      return res.status(409).json({
-        success: false,
-        message: "Payment session is not complete",
-      });
-    }
-
-    if (
-      checkoutSession.payment_status !== "paid" &&
-      checkoutSession.payment_status !== "no_payment_required"
-    ) {
-      return res.status(409).json({
-        success: false,
-        message: "Payment has not been completed",
-      });
-    }
-
     const metadata = checkoutSession.metadata ?? {};
     const sessionUserId = metadata.userId || "";
-    const paymentUserId = sessionUserId || userId;
-
-    if (!paymentUserId) {
-      return res.status(400).json({
-        success: false,
-        message: "A signed-in user is required",
-      });
-    }
 
     if (sessionUserId && userId && sessionUserId !== userId) {
       return res.status(403).json({
@@ -978,6 +969,8 @@ app.post("/payments", verifytoken, async (req, res) => {
     }
 
     const appointmentId = metadata.appointmentId || "";
+    let appointmentStatus = null;
+    let appointmentPaymentStatus = null;
 
     if (appointmentId) {
       if (!ObjectId.isValid(appointmentId)) {
@@ -998,102 +991,34 @@ app.post("/payments", verifytoken, async (req, res) => {
         });
       }
 
-      if (appointment.userId !== paymentUserId) {
+      if (appointment.userId !== userId) {
         return res.status(403).json({
           success: false,
           message: "This appointment does not belong to this user",
         });
       }
 
-      if (appointment.appointmentStatus !== "Confirmed") {
-        return res.status(409).json({
-          success: false,
-          message: "Only confirmed appointments can be paid",
-        });
-      }
-
-      if (appointment.paymentStatus === "Paid") {
-        return res.status(409).json({
-          success: false,
-          message: "This appointment has already been paid",
-        });
-      }
+      appointmentStatus = appointment.appointmentStatus;
+      appointmentPaymentStatus = appointment.paymentStatus;
     }
 
-    const now = new Date();
-    const paymentIntent = checkoutSession.payment_intent;
+    const transaction = await transactions.findOne({ sessionId });
+    const isPaid =
+      transaction?.paymentStatus === "paid" ||
+      appointmentPaymentStatus === "Paid";
 
-    const payment = {
-      sessionId,
-      paymentIntentId:
-        typeof paymentIntent === "string"
-          ? paymentIntent
-          : paymentIntent?.id ?? null,
-      appointmentId: appointmentId ? new ObjectId(appointmentId) : null,
-      userId: paymentUserId,
-      userName:
-        metadata.userName || checkoutSession.customer_details?.name || "",
-      userEmail:
-        metadata.userEmail || checkoutSession.customer_details?.email || "",
-      userPhone:
-        metadata.userPhone || checkoutSession.customer_details?.phone || "",
-      userRole: metadata.userRole || "customer",
-      customerName: checkoutSession.customer_details?.name || "",
-      customerEmail: checkoutSession.customer_details?.email || "",
-      amountTotal: checkoutSession.amount_total,
-      currency: checkoutSession.currency,
-      status: checkoutSession.status,
-      paymentStatus: checkoutSession.payment_status,
-      createdAt: now,
-      updatedAt: now,
-    };
-
-    const result = await transactions.updateOne(
-      { sessionId },
-      { $setOnInsert: payment },
-      { upsert: true },
-    );
-
-    if (result.upsertedCount === 0) {
-      const saved = await transactions.findOne({ sessionId });
-
-      if (saved?.appointmentId) {
-        await markAppointmentPaid(saved.appointmentId.toString(), saved.userId);
-      }
-
-      return res.json({
-        success: true,
-        duplicate: true,
-        data: saved,
-      });
-    }
-
-    if (appointmentId) {
-      await markAppointmentPaid(appointmentId, paymentUserId);
-    }
-
-    const saved = await transactions.findOne({ sessionId });
-
-    return res.status(201).json({
+    return res.json({
       success: true,
-      duplicate: false,
-      data: saved,
+      status: isPaid ? "paid" : "pending",
+      pending: !isPaid,
+      checkoutStatus: checkoutSession.status,
+      data: {
+        transaction: transaction ?? null,
+        appointmentStatus,
+        appointmentPaymentStatus,
+      },
     });
   } catch (error) {
-    if (error?.code === 11000) {
-      const sessionId =
-        typeof req.body?.sessionId === "string" ? req.body.sessionId : "";
-      const existing = sessionId
-        ? await transactions.findOne({ sessionId })
-        : null;
-
-      return res.json({
-        success: true,
-        duplicate: true,
-        data: existing,
-      });
-    }
-
     res.status(500).json({
       success: false,
       message: error.message,
