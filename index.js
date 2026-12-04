@@ -188,13 +188,39 @@ async function stripeWebhookHandler(req, res) {
   }
 }
 
+app.use(cors());
+
+let databaseReady = null;
+
+async function ensureDatabase() {
+  if (!databaseReady) {
+    databaseReady = connectToMongoDB();
+  }
+
+  return databaseReady;
+}
+
+// Connect (once) before any route needs the database. This runs per request
+// on serverless platforms and is cached for the local long-running server.
+app.use(async (req, res, next) => {
+  try {
+    await ensureDatabase();
+    next();
+  } catch (error) {
+    console.error("MongoDB connection failed:", error);
+    res.status(500).json({
+      success: false,
+      message: "Database unavailable",
+    });
+  }
+});
+
 app.post(
   "/stripe/webhook",
   express.raw({ type: "application/json" }),
   stripeWebhookHandler,
 );
 
-app.use(cors());
 app.use(express.json());
 
 async function connectToMongoDB() {
@@ -1075,13 +1101,17 @@ app.post("/payments", verifytoken, async (req, res) => {
   }
 });
 
-connectToMongoDB()
-  .then(() => {
-    app.listen(port, () => {
-      console.log(`Server is running on http://localhost:${port}`);
+export default app;
+
+if (!process.env.VERCEL) {
+  ensureDatabase()
+    .then(() => {
+      app.listen(port, () => {
+        console.log(`Server is running on http://localhost:${port}`);
+      });
+    })
+    .catch((error) => {
+      console.error("MongoDB connection failed:", error);
+      process.exit(1);
     });
-  })
-  .catch((error) => {
-    console.error("MongoDB connection failed:", error);
-    process.exit(1);
-  });
+}
